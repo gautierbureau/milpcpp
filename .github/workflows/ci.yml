@@ -1,0 +1,295 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+# Cancel any in-progress run for the same branch so pushes don't queue up.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── Job 1: Core unit tests (no solver, fast) ────────────────────────────────
+  #
+  # Runs on all three platforms. No network fetch needed — just the milpcpp
+  # headers and a C++20 compiler. Validates types, LinearExpr operators,
+  # ModelData normalisation, CSR→CSC transpose, and constraint building.
+
+  core:
+    name: Core tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14, windows-2022]
+        include:
+          - os: ubuntu-24.04
+            cmake_generator: Ninja
+          - os: macos-14
+            cmake_generator: Ninja
+          - os: windows-2022
+            cmake_generator: "Visual Studio 17 2022"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get install -y ninja-build
+          else
+            brew install ninja
+          fi
+
+      - name: Configure (core only, no solver)
+        run: >
+          cmake -B build
+          -G "${{ matrix.cmake_generator }}"
+          -DCMAKE_BUILD_TYPE=Release
+          -DMILPCPP_ENABLE_HIGHS=OFF
+          -DMILPCPP_ENABLE_XPRESS=OFF
+
+      - name: Build test_core
+        run: cmake --build build --config Release --target test_core -j
+
+      - name: Run core tests
+        run: ctest --test-dir build --build-config Release --output-on-failure -R core
+
+  # ── Job 2: HiGHS integration tests (Linux) ─────────────────────────────────
+  #
+  # Fetches HiGHS v1.7.2 via FetchContent (cached across runs via
+  # actions/cache keyed on the git tag). Builds and runs all 49 integration
+  # tests plus the two example binaries.
+
+  highs-linux:
+    name: HiGHS tests (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    needs: core    # only run if core tests pass
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get install -y ninja-build
+
+      # Cache the HiGHS source and build artefacts. Key includes the tag so
+      # any version bump automatically invalidates the cache.
+      - name: Cache HiGHS
+        id: cache-highs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/build/_deps/highs-src
+            ${{ github.workspace }}/build/_deps/highs-build
+            ${{ github.workspace }}/build/_deps/highs-subbuild
+          key: highs-v1.7.2-ubuntu-24.04-${{ runner.arch }}
+
+      - name: Configure
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DMILPCPP_ENABLE_HIGHS=ON
+          -DMILPCPP_ENABLE_XPRESS=OFF
+
+      - name: Build all HiGHS targets
+        run: cmake --build build -j
+
+      - name: Run core tests
+        run: ctest --test-dir build --output-on-failure -R core
+
+      - name: Run HiGHS integration tests
+        run: ctest --test-dir build --output-on-failure -R highs
+
+      - name: Smoke-test examples
+        run: |
+          ./build/sip_bnf_framework
+          ./build/dc_opf_2bus
+
+  # ── Job 3: HiGHS integration tests (macOS) ─────────────────────────────────
+
+  highs-macos:
+    name: HiGHS tests (macos-14)
+    runs-on: macos-14
+    needs: core
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: brew install ninja
+
+      - name: Cache HiGHS
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/build/_deps/highs-src
+            ${{ github.workspace }}/build/_deps/highs-build
+            ${{ github.workspace }}/build/_deps/highs-subbuild
+          key: highs-v1.7.2-macos-14-${{ runner.arch }}
+
+      - name: Configure
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DMILPCPP_ENABLE_HIGHS=ON
+          -DMILPCPP_ENABLE_XPRESS=OFF
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Smoke-test examples
+        run: |
+          ./build/sip_bnf_framework
+          ./build/dc_opf_2bus
+
+  # ── Job 4: HiGHS integration tests (Windows) ───────────────────────────────
+
+  highs-windows:
+    name: HiGHS tests (windows-2022)
+    runs-on: windows-2022
+    needs: core
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache HiGHS
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/build/_deps/highs-src
+            ${{ github.workspace }}/build/_deps/highs-build
+            ${{ github.workspace }}/build/_deps/highs-subbuild
+          key: highs-v1.7.2-windows-2022-${{ runner.arch }}
+
+      - name: Configure
+        run: >
+          cmake -B build
+          -G "Visual Studio 17 2022"
+          -DCMAKE_BUILD_TYPE=Release
+          -DMILPCPP_ENABLE_HIGHS=ON
+          -DMILPCPP_ENABLE_XPRESS=OFF
+
+      - name: Build
+        run: cmake --build build --config Release -j
+
+      - name: Run tests
+        run: ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Smoke-test examples
+        shell: cmd
+        run: |
+          build\Release\sip_bnf_framework.exe
+          build\Release\dc_opf_2bus.exe
+
+  # ── Job 5: Compiler matrix (GCC / Clang on Linux) ──────────────────────────
+  #
+  # Catches any compiler-specific warnings or extension dependencies.
+  # Uses pre-built HiGHS from apt where available, falls back to FetchContent.
+
+  compiler-matrix:
+    name: ${{ matrix.compiler }} ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    needs: core
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            version: "13"
+            cc: gcc-13
+            cxx: g++-13
+          - compiler: gcc
+            version: "14"
+            cc: gcc-14
+            cxx: g++-14
+          - compiler: clang
+            version: "17"
+            cc: clang-17
+            cxx: clang++-17
+          - compiler: clang
+            version: "18"
+            cc: clang-18
+            cxx: clang++-18
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compiler and Ninja
+        run: |
+          sudo apt-get install -y ninja-build ${{ matrix.cc }} ${{ matrix.cxx }}
+
+      - name: Cache HiGHS
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/build/_deps/highs-src
+            ${{ github.workspace }}/build/_deps/highs-build
+            ${{ github.workspace }}/build/_deps/highs-subbuild
+          key: highs-v1.7.2-ubuntu24-${{ matrix.compiler }}-${{ matrix.version }}
+
+      - name: Configure
+        env:
+          CC:  ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DMILPCPP_ENABLE_HIGHS=ON
+          -DMILPCPP_ENABLE_XPRESS=OFF
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  # ── Job 6: Sanitiser run (AddressSanitiser + UndefinedBehaviour) ────────────
+  #
+  # Runs core + HiGHS tests under ASan/UBSan to catch memory bugs and
+  # undefined behaviour (e.g. in the CSR manipulation and AD code).
+  # Only on Linux because ASan on macOS requires SIP adjustments.
+
+  sanitisers:
+    name: ASan + UBSan
+    runs-on: ubuntu-24.04
+    needs: core
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: sudo apt-get install -y ninja-build
+
+      - name: Cache HiGHS
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/build/_deps/highs-src
+            ${{ github.workspace }}/build/_deps/highs-build
+            ${{ github.workspace }}/build/_deps/highs-subbuild
+          key: highs-v1.7.2-ubuntu24-asan
+
+      - name: Configure with sanitisers
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          -DMILPCPP_ENABLE_HIGHS=ON
+          -DMILPCPP_ENABLE_XPRESS=OFF
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Run under sanitisers
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure
