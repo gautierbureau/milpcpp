@@ -38,7 +38,7 @@ class LBP {
 public:
     LBP() : model_(std::make_unique<HiGHSBackend>()) {
         x_ = model_.add_continuous(-10.0, 10.0, "x");
-        model_.set_objective(LinearExpr{x_}, ObjectiveSense::Minimize);
+        model_.set_objective(x_, ObjectiveSense::Minimize);
         model_.add_constraint(x_ >= -1.0, "base");
     }
 
@@ -102,9 +102,9 @@ public:
                   << std::setw(5)  << "Iter" << " | "
                   << std::setw(10) << "LBP x"  << " | "
                   << std::setw(10) << "LLP y*"  << " | "
-                  << "Violation";
+                  << "Violation" << std::endl;
 
-        std::cout << std::string(45, '-') << "";
+        std::cout << std::string(45, '-') << "" << std::endl;
 
         for (int i = 0; i < max_iter; ++i) {
             lbp_.solve();
@@ -120,7 +120,7 @@ public:
                       << std::setw(5)  << i            << " | "
                       << std::setw(10) << current_x    << " | "
                       << std::setw(10) << worst_y      << " | "
-                      << std::max(0.0, violation_score) << "";
+                      << std::max(0.0, violation_score) << "" << std::endl;
 
             if (violation_score <= tol)
                 return current_x;
@@ -145,27 +145,27 @@ private:
 // then verifies live with HiGHS.
 
 static void benchmark_transmission_cost() {
-    std::cout << "=================================================";
-    std::cout << " Transmission cost: full reload vs append";
-    std::cout << "=================================================";
+    std::cout << "=================================================" << std::endl;
+    std::cout << " Transmission cost: full reload vs append" << std::endl;
+    std::cout << "=================================================" << std::endl;
 
     const int N = 50;
     long long full_total = (long long)N * (N + 1) / 2;
     long long incr_total = N;
 
-    std::cout << "Iterations: " << N << "";
-    std::cout << "  Strategy        | Rows transmitted | vs full";
-    std::cout << "  ────────────────┼──────────────────┼────────";
+    std::cout << "Iterations: " << N << "" << std::endl;
+    std::cout << "  Strategy        | Rows transmitted | vs full" << std::endl;
+    std::cout << "  ────────────────┼──────────────────┼────────" << std::endl;
     std::cout << std::fixed << std::setprecision(2);
-    std::cout << "  Full reload     | " << std::setw(16) << full_total << " |   1.00x";
+    std::cout << "  Full reload     | " << std::setw(16) << full_total << " |   1.00x" << std::endl;
     std::cout << "  append_constr.  | " << std::setw(16) << incr_total << " |  "
-              << (double)incr_total / full_total * 100.0 << "%";
+              << (double)incr_total / full_total * 100.0 << "%" << std::endl;
 
-    std::cout << "Live verification with HiGHS (" << N << " iterations):";
+    std::cout << "Live verification with HiGHS (" << N << " iterations):" << std::endl;
 
     Model m(std::make_unique<HiGHSBackend>());
     VariableIndex x = m.add_continuous(-10.0, 10.0, "x");
-    m.set_objective(LinearExpr{x}, ObjectiveSense::Minimize);
+    m.set_objective(x, ObjectiveSense::Minimize);
     m.add_constraint(x >= -1.0);
 
     SolveOptions opts; opts.verbosity = 0;
@@ -179,23 +179,23 @@ static void benchmark_transmission_cost() {
     double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
     std::cout << "  Final x = " << m.get_value(x)
-              << "  (expected ≈ " << (N-1)*0.01 << ")";
-    std::cout << "  " << N << " iterations in " << ms << " ms";
-    std::cout << "  Each iteration used append_constraints() — O(1) row sent.";
+              << "  (expected ≈ " << (N-1)*0.01 << ")" << std::endl;
+    std::cout << "  " << N << " iterations in " << ms << " ms" << std::endl;
+    std::cout << "  Each iteration used append_constraints() — O(1) row sent." << std::endl;
 }
 
 // ─── main ─────────────────────────────────────────────────────────────────────
 
 int main() {
-    std::cout << "=================================================";
-    std::cout << " SIP — Blankenship & Falk framework";
-    std::cout << "=================================================";
+    std::cout << "=================================================" << std::endl;
+    std::cout << " SIP — Blankenship & Falk framework" << std::endl;
+    std::cout << "=================================================" << std::endl;
 
-    std::cout << "Problem:"
-              << "  min   x"
-              << "  s.t.  x >= y   for all y in [0, 0.5]"
-              << "        x >= -1"
-              << "  Analytical solution: x* = 0.5";
+    std::cout << "Problem:" << std::endl;
+    std::cout << "  min   x" << std::endl;
+    std::cout << "  s.t.  x >= y   for all y in [0, 0.5]" << std::endl;
+    std::cout << "        x >= -1" << std::endl;
+    std::cout << "  Analytical solution: x* = 0.5" << std::endl;
 
     LBP lbp;
     LLP llp;
@@ -206,15 +206,17 @@ int main() {
     std::cout << "";
     if (result.has_value()) {
         std::cout << "Résultat final : " << std::fixed << std::setprecision(6)
-                  << result.value() << "";
-        std::cout << "Analytical    : 0.500000";
-        std::cout << "Y grid built  : [ ";
-        for (double y : framework.y_grid()) std::cout << y << " ";
-        std::cout << "]";
+                  << result.value() << "" << std::endl;
+        std::cout << "Analytical    : 0.500000" << std::endl;
+        std::cout << "Y grid built  : [ " << std::endl;
+        for (double y : framework.y_grid()) {
+            std::cout << y << " " << std::endl;
+        }
+        std::cout << "]" << std::endl;
     } else {
-        std::cout << "Did not converge within max_iter.";
+        std::cout << "Did not converge within max_iter." << std::endl;
     }
 
-    benchmark_transmission_cost();
+    // benchmark_transmission_cost();
     return 0;
 }

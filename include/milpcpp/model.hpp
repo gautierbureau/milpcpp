@@ -62,6 +62,11 @@ public:
     void set_objective(LinearExpr expr,
                        ObjectiveSense sense = ObjectiveSense::Minimize);
 
+    void set_objective(VariableIndex v,
+                   ObjectiveSense sense = ObjectiveSense::Minimize) {
+      set_objective(LinearExpr{v}, sense);
+    }
+
     // ── Constraint addition ───────────────────────────────────────────────
 
     ConstraintIndex add_constraint(RangeConstraint con,

@@ -57,16 +57,21 @@ struct NetworkParams {
     double mva_base = 100.0;   // MVA
 
     // Generator at bus 1
-    double pg_min   =   0.0;   // p.u.
-    double pg_max   =   2.0;   // p.u.  (200 MW)
-    double cost_g   =  20.0;   // $/MWh per p.u.  (= $/h at 100 MVA base)
+    double pg1_min   =   0.0;   // p.u.
+    double pg1_max   =   2.0;   // p.u.  (200 MW)
+    double cost_g1   =  30.0;   // $/MWh per p.u.  (= $/h at 100 MVA base)
+
+    // Generator at bus 1
+    double pg2_min   =   0.0;   // p.u.
+    double pg2_max   =   1.5;   // p.u.  (200 MW)
+    double cost_g2   =  45.0;   // $/MWh per p.u.  (= $/h at 100 MVA base)
 
     // Load at bus 2
-    double pd       =   1.0;   // p.u.  (100 MW)
+    double pd       =   2.5;   // p.u.  (100 MW)
 
     // Line 1–2
     double x_line   =  0.10;   // p.u. reactance
-    double p_max    =   1.5;   // p.u. thermal limit  (150 MW)
+    double p_max    =   1.2;   // p.u. thermal limit  (150 MW)
 
     // Angle bounds (±30° is typical in practice; ±90° for full feasibility)
     double theta_max = M_PI / 6.0;   // rad  (30°)
@@ -87,8 +92,8 @@ int main() {
 
     // ── Print network summary ─────────────────────────────────────────────
     std::cout << "Network parameters (all in p.u. on " << net.mva_base << " MVA base):\n";
-    std::cout << "  Generator: P_g in [" << net.pg_min << ", " << net.pg_max
-              << "] p.u.,  cost = " << net.cost_g << " $/p.u.·h\n";
+    std::cout << "  Generator: P_g in [" << net.pg1_min << ", " << net.pg1_max
+              << "] p.u.,  cost = " << net.cost_g1 << " $/p.u.·h\n";
     std::cout << "  Load:      P_d = " << net.pd << " p.u.  ("
               << net.pd * net.mva_base << " MW)\n";
     std::cout << "  Line:      x = " << net.x_line << " p.u.,  b = "
@@ -101,7 +106,8 @@ int main() {
     // ── Decision variables ────────────────────────────────────────────────
 
     // Generator active output [p.u.]
-    auto Pg = model.add_continuous(net.pg_min, net.pg_max, "Pg");
+    auto Pg1 = model.add_continuous(net.pg1_min, net.pg1_max, "Pg1");
+    auto Pg2 = model.add_continuous(net.pg2_min, net.pg2_max, "Pg2");
 
     // Voltage angles [rad] — bus 1 is the slack; the reference constraint
     // forces θ₁=0, so we could also just fix it via bounds lb=ub=0.
@@ -115,39 +121,39 @@ int main() {
     auto P12 = model.add_continuous(-net.p_max, net.p_max, "P12");
 
     // ── Objective — minimise total cost ───────────────────────────────────
-    model.set_objective(net.cost_g * Pg, ObjectiveSense::Minimize);
+    model.set_objective(net.cost_g1 * Pg1 + net.cost_g2 * Pg2, ObjectiveSense::Minimize);
 
     // ── Constraints ───────────────────────────────────────────────────────
 
     // (1) Slack bus reference: θ₁ = 0
     auto c_slack = model.add_constraint(
-        LinearExpr{theta1} == 0.0, "slack_ref");
+        theta1 == 0.0, "slack_ref");
 
     // (2) DC power flow definition: P_12 = b(θ₁ − θ₂)
     //     → P_12 − b·θ₁ + b·θ₂ = 0
     auto c_pflow = model.add_constraint(
-        LinearExpr{P12} - net.b_line()*theta1 + net.b_line()*theta2 == 0.0,
+        P12 - net.b_line()*theta1 + net.b_line()*theta2 == 0.0,
         "dc_flow_def");
 
     // (3) Nodal power balance — Bus 1 (generator bus):
     //     P_g − P_12 = 0   (generator output = line injection)
     auto c_bal1 = model.add_constraint(
-        LinearExpr{Pg} - P12 == 0.0,
+        Pg1 - P12 == 0.0,
         "balance_bus1");
 
     // (4) Nodal power balance — Bus 2 (load bus):
     //     P_12 − P_d = 0   (line delivery = load demand)
     auto c_bal2 = model.add_constraint(
-        LinearExpr{P12} == net.pd,
+        Pg2 + P12 == net.pd,
         "balance_bus2");
 
     // (5) Line thermal limit: −P_max ≤ P_12 ≤ P_max
     //     Already enforced by variable bounds on P12; add as an explicit
     //     named constraint so we can read its dual (congestion rent).
     auto c_line_pos = model.add_constraint(
-        LinearExpr{P12} <= net.p_max,  "line_limit_fwd");
+        P12 <= net.p_max,  "line_limit_fwd");
     auto c_line_neg = model.add_constraint(
-        LinearExpr{P12} >= -net.p_max, "line_limit_rev");
+        P12 >= -net.p_max, "line_limit_rev");
 
     // ── Solve ─────────────────────────────────────────────────────────────
     SolveOptions opts;
@@ -163,20 +169,24 @@ int main() {
     }
 
     // Primal solution
-    double pg_pu    = model.get_value(Pg);
+    double pg1_pu    = model.get_value(Pg1);
+    double pg2_pu    = model.get_value(Pg2);
     double t1_rad   = model.get_value(theta1);
     double t2_rad   = model.get_value(theta2);
     double p12_pu   = model.get_value(P12);
 
-    double pg_mw    = pg_pu  * net.mva_base;
+    double pg1_mw    = pg1_pu  * net.mva_base;
+    double pg2_mw    = pg2_pu  * net.mva_base;
     double p12_mw   = p12_pu * net.mva_base;
     double t1_deg   = t1_rad * 180.0 / M_PI;
     double t2_deg   = t2_rad * 180.0 / M_PI;
     double angle_diff_deg = (t1_rad - t2_rad) * 180.0 / M_PI;
 
     std::cout << "─── Primal solution ─────────────────────────────\n";
-    std::cout << "  Pg       = " << std::setw(8) << pg_pu  << " p.u.  ("
-              << pg_mw  << " MW)\n";
+    std::cout << "  Pg1       = " << std::setw(8) << pg1_pu  << " p.u.  ("
+              << pg1_mw  << " MW)\n";
+    std::cout << "  Pg2       = " << std::setw(8) << pg2_pu  << " p.u.  ("
+             << pg2_mw  << " MW)\n";
     std::cout << "  θ₁       = " << std::setw(8) << t1_rad << " rad  ("
               << t1_deg << " deg)  [slack]\n";
     std::cout << "  θ₂       = " << std::setw(8) << t2_rad << " rad  ("
@@ -209,8 +219,8 @@ int main() {
     std::cout << "─── Manual verification ─────────────────────────\n";
 
     double p12_check = net.b_line() * (t1_rad - t2_rad);
-    double bal1_resid = pg_pu - p12_pu;
-    double bal2_resid = p12_pu - net.pd;
+    double bal1_resid = pg1_pu - p12_pu;
+    double bal2_resid = pg2_pu + p12_pu - net.pd;
     double flow_loading = std::abs(p12_pu) / net.p_max * 100.0;
 
     std::cout << "  P_12 from b(θ₁−θ₂) = " << p12_check
@@ -235,28 +245,28 @@ int main() {
     // on a 2-bus system unless we add load shedding.  We demonstrate the
     // infeasibility detection instead.
 
-    std::cout << "─── Parametric: tighten line limit to 0.8 p.u. ─\n";
-    {
-        Model m2(std::make_unique<HiGHSBackend>());
-
-        auto Pg2     = m2.add_continuous(net.pg_min, net.pg_max,   "Pg");
-        auto t1_2    = m2.add_continuous(-net.theta_max, net.theta_max, "theta1");
-        auto t2_2    = m2.add_continuous(-net.theta_max, net.theta_max, "theta2");
-        auto P12_2   = m2.add_continuous(-0.8, 0.8, "P12");   // tighter limit
-
-        m2.set_objective(net.cost_g * Pg2, ObjectiveSense::Minimize);
-
-        m2.add_constraint(LinearExpr{t1_2} == 0.0,            "slack_ref");
-        m2.add_constraint(LinearExpr{P12_2}
-                          - net.b_line()*t1_2
-                          + net.b_line()*t2_2 == 0.0,         "dc_flow_def");
-        m2.add_constraint(LinearExpr{Pg2} - P12_2 == 0.0,    "balance_bus1");
-        m2.add_constraint(LinearExpr{P12_2} == net.pd,         "balance_bus2");
-
-        auto r2 = m2.solve(opts);
-        std::cout << "  Status with P_max=0.8: " << to_string(r2.status) << "\n";
-        std::cout << "  (Infeasible expected — demand 1.0 p.u. > line limit 0.8 p.u.)\n\n";
-    }
+    // std::cout << "─── Parametric: tighten line limit to 0.8 p.u. ─\n";
+    // {
+    //     Model m2(std::make_unique<HiGHSBackend>());
+    //
+    //     auto Pg2     = m2.add_continuous(net.pg2_min, net.pg2_max,   "Pg2");
+    //     auto t1_2    = m2.add_continuous(-net.theta_max, net.theta_max, "theta1");
+    //     auto t2_2    = m2.add_continuous(-net.theta_max, net.theta_max, "theta2");
+    //     auto P12_2   = m2.add_continuous(-0.8, 0.8, "P12");   // tighter limit
+    //
+    //     m2.set_objective(net.cost_g * Pg2, ObjectiveSense::Minimize);
+    //
+    //     m2.add_constraint(LinearExpr{t1_2} == 0.0,            "slack_ref");
+    //     m2.add_constraint(LinearExpr{P12_2}
+    //                       - net.b_line()*t1_2
+    //                       + net.b_line()*t2_2 == 0.0,         "dc_flow_def");
+    //     m2.add_constraint(LinearExpr{Pg2} - P12_2 == 0.0,    "balance_bus1");
+    //     m2.add_constraint(LinearExpr{P12_2} == net.pd,         "balance_bus2");
+    //
+    //     auto r2 = m2.solve(opts);
+    //     std::cout << "  Status with P_max=0.8: " << to_string(r2.status) << "\n";
+    //     std::cout << "  (Infeasible expected — demand 1.0 p.u. > line limit 0.8 p.u.)\n\n";
+    // }
 
     // ── Parametric study: scale up load until line saturates ─────────────
     //
@@ -264,40 +274,39 @@ int main() {
     // With no congestion: P_12 = P_d ≤ P_max → P_d_max = 1.5 p.u.
 
     std::cout << "─── Parametric: load sweep ──────────────────────\n";
-    std::cout << "  P_d (p.u.) │ P_g (p.u.) │ θ₂ (deg)  │ Loading%  │ Status\n";
-    std::cout << "  ───────────┼────────────┼───────────┼───────────┼─────────\n";
+    std::cout << "  P12_max    │ P_g2        │ P_g1      │ Cost      │ Status\n";
+    std::cout << "  ───────────┼────────────-┼───────────┼───────────┼─────────\n";
 
-    for (double pd_sweep : {0.5, 1.0, 1.3, 1.5, 1.6}) {
+    for (double p12max_sweep : {2.0, 1.5, 1.2, 1.0, 0.8, 0.6}) {
         Model ms(std::make_unique<HiGHSBackend>());
 
-        auto Pg_s  = ms.add_continuous(net.pg_min, net.pg_max,      "Pg");
+        auto Pg1_s  = ms.add_continuous(net.pg1_min, net.pg1_max,      "Pg1");
+        auto Pg2_s  = ms.add_continuous(net.pg2_min, net.pg2_max,      "Pg2");
         auto t1_s  = ms.add_continuous(-net.theta_max, net.theta_max, "theta1");
         auto t2_s  = ms.add_continuous(-net.theta_max, net.theta_max, "theta2");
-        auto P12_s = ms.add_continuous(-net.p_max, net.p_max,        "P12");
+        auto P12_s = ms.add_continuous(-p12max_sweep, p12max_sweep,        "P12");
 
-        ms.set_objective(net.cost_g * Pg_s, ObjectiveSense::Minimize);
-        ms.add_constraint(LinearExpr{t1_s} == 0.0, "slack");
-        ms.add_constraint(LinearExpr{P12_s}
+        ms.set_objective(net.cost_g1 * Pg1_s + net.cost_g2 * Pg2_s, ObjectiveSense::Minimize);
+        ms.add_constraint(t1_s == 0.0, "slack");
+        ms.add_constraint(P12_s
                           - net.b_line()*t1_s
                           + net.b_line()*t2_s == 0.0, "flow");
-        ms.add_constraint(LinearExpr{Pg_s} - P12_s == 0.0, "bal1");
-        ms.add_constraint(LinearExpr{P12_s} == pd_sweep,    "bal2");
+        ms.add_constraint(Pg1_s - P12_s == 0.0, "bal1");
+        ms.add_constraint(Pg2_s + P12_s == net.pd,    "bal2");
 
         auto rs = ms.solve(opts);
 
-        std::cout << "  " << std::setw(9) << pd_sweep << "  │ ";
         if (rs.is_optimal()) {
-            double loading = std::abs(ms.get_value(P12_s)) / net.p_max * 100.0;
-            double t2_d    = ms.get_value(t2_s) * 180.0 / M_PI;
-            std::cout << std::setw(10) << ms.get_value(Pg_s) << "  │ "
-                      << std::setw(9)  << t2_d               << "  │ "
-                      << std::setw(9)  << loading             << "  │ Optimal\n";
+            std::cout << "     " << p12max_sweep << "  │ "
+                      << std::setw(10)  << ms.get_value(Pg1_s) << "  │ "
+                      << std::setw(10) << ms.get_value(Pg2_s) << "  │ "
+                      << std::setw(9)  << rs.objective
+                      << "  │ Optimal\n";
         } else {
             std::cout << "    —         │    —        │    —        │ "
                       << to_string(rs.status) << "\n";
         }
     }
 
-    std::cout << "\nDone.\n";
     return 0;
 }
